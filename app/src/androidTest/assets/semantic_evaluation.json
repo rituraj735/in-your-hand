@@ -1,0 +1,17 @@
+{
+"food":["com.dd.doordash","com.ubercab.eats","com.grubhub.android","com.application.zomato","in.swiggy.android"],
+"restaurant":["com.dd.doordash","com.ubercab.eats","com.grubhub.android","com.application.zomato","in.swiggy.android"],
+"ride":["com.ubercab","me.lyft.android","com.olacabs.customer"],
+"taxi":["com.ubercab","me.lyft.android","com.olacabs.customer"],
+"pay":["com.google.android.apps.nbu.paisa.user","com.paypal.android.p2pmobile","com.venmo","net.one97.paytm"],
+"transfer":["com.google.android.apps.nbu.paisa.user","com.paypal.android.p2pmobile","com.venmo","net.one97.paytm"],
+"music":["com.spotify.music","com.google.android.apps.youtube.music","com.amazon.mp3"],
+"songs":["com.spotify.music","com.google.android.apps.youtube.music","com.amazon.mp3"],
+"message":["com.whatsapp","org.telegram.messenger","com.google.android.apps.messaging","com.facebook.orca"],
+"chat":["com.whatsapp","org.telegram.messenger","com.google.android.apps.messaging","com.facebook.orca"],
+"maps":["com.google.android.apps.maps","com.waze"],
+"directions":["com.google.android.apps.maps","com.waze"],
+"video":["com.google.android.youtube","com.netflix.mediaclient","com.amazon.avod.thirdpartyclient"],
+"movies":["com.netflix.mediaclient","com.amazon.avod.thirdpartyclient"],
+"shop":["com.amazon.mShop.android.shopping","com.ebay.mobile","com.myntra.android"]
+}

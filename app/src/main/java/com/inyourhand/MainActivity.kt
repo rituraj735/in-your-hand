@@ -1,0 +1,441 @@
+package com.inyourhand
+
+import android.app.AppOpsManager
+import android.app.usage.UsageStatsManager
+import android.content.Context
+import android.provider.Settings
+import android.os.Process
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ApplicationInfo
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.core.view.WindowCompat
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.unit.dp
+import com.google.mlkit.common.model.DownloadConditions
+import com.google.mlkit.common.model.RemoteModelManager
+import com.google.mlkit.vision.digitalink.recognition.DigitalInkRecognition
+import com.google.mlkit.vision.digitalink.recognition.DigitalInkRecognitionModel
+import com.google.mlkit.vision.digitalink.recognition.DigitalInkRecognitionModelIdentifier
+import com.google.mlkit.vision.digitalink.recognition.DigitalInkRecognizerOptions
+import com.google.mlkit.vision.digitalink.recognition.Ink
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
+import java.util.Locale
+
+class MainActivity : ComponentActivity() {
+    private var apps by mutableStateOf<List<LaunchableApp>>(emptyList())
+
+    override fun onResume() {
+        super.onResume()
+        apps = loadApps()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = true
+        setContent {
+            var message by remember { mutableStateOf("") }
+            MaterialTheme {
+                LauncherScreen(apps, message, onLaunch = { app ->
+                    try {
+                        startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                            .setClassName(app.packageName, app.className).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        message = ""
+                        true
+                    } catch (exception: ActivityNotFoundException) {
+                        message = "This app is no longer available."
+                        apps = loadApps()
+                        false
+                    } catch (exception: SecurityException) {
+                        message = "This app cannot be opened."
+                        apps = loadApps()
+                        false
+                    }
+                })
+            }
+        }
+    }
+
+    private fun loadApps(): List<LaunchableApp> {
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        @Suppress("DEPRECATION")
+        return packageManager.queryIntentActivities(intent, PackageManager.MATCH_ALL)
+            .filter { it.activityInfo.packageName != packageName }
+            .map {
+                val label = it.loadLabel(packageManager).toString()
+                val category = ApplicationInfo.getCategoryTitle(this, it.activityInfo.applicationInfo.category)?.toString().orEmpty()
+                LaunchableApp(label, it.activityInfo.packageName, it.activityInfo.name, "$label $category".trim())
+            }
+            .sortedBy { it.label.lowercase(Locale.ROOT) }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LauncherScreen(apps: List<LaunchableApp>, launchMessage: String, onLaunch: (LaunchableApp) -> Boolean) {
+    val context = LocalContext.current
+    val preferences = remember { context.getSharedPreferences("launcher", android.content.Context.MODE_PRIVATE) }
+    var hand by remember { mutableStateOf(preferences.getString("hand", "auto") ?: "auto") }
+    var inferredRight by remember { mutableStateOf(true) }
+    var averageX by remember { mutableFloatStateOf(0.5f) }
+    var usageRevision by remember { mutableIntStateOf(0) }
+    var launchRevision by remember { mutableIntStateOf(0) }
+    val diagnostics = remember { Diagnostics(context) }
+    var diagnosticsEnabled by remember { mutableStateOf(diagnostics.enabled) }
+    var lastRecognizedCharacter by rememberSaveable { mutableStateOf<String?>(null) }
+    var lastRecognizedSessionId by rememberSaveable { mutableStateOf<String?>(null) }
+    var lastLaunchedPackage by rememberSaveable { mutableStateOf<String?>(null) }
+    var lastLaunchedSessionId by rememberSaveable { mutableStateOf<String?>(null) }
+    var exportSessionId by rememberSaveable { mutableStateOf<String?>(null) }
+    var suggestionBounds by remember { mutableStateOf<Rect?>(null) }
+    var suggestionHitRevision by remember { mutableIntStateOf(0) }
+    var menuExpanded by remember { mutableStateOf(false) }
+    var firstStrokeAt by remember { mutableLongStateOf(0L) }
+    var status by remember { mutableStateOf("Preparing handwriting model…") }
+    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+        if (uri != null) {
+            try {
+                val csv = if (exportSessionId == null) diagnostics.csv()
+                    else diagnostics.sessionCsv(exportSessionId!!) ?: throw java.io.IOException("Session unavailable")
+                val stream = context.contentResolver.openOutputStream(uri)
+                    ?: throw java.io.IOException("Unable to open destination")
+                stream.bufferedWriter().use { it.write(csv) }
+                status = "Log exported."
+            } catch (_: java.io.IOException) {
+                status = "Could not export log. Try another destination."
+            } catch (_: SecurityException) {
+                status = "Could not access the selected destination."
+            }
+        }
+    }
+    var query by rememberSaveable { mutableStateOf("") }
+    var ready by remember { mutableStateOf(false) }
+    var modelDownloadFailed by remember { mutableStateOf(false) }
+    var retry by remember { mutableIntStateOf(0) }
+    var strokes by remember { mutableStateOf<List<List<InkPoint>>>(emptyList()) }
+    var revision by remember { mutableIntStateOf(0) }
+    var busy by remember { mutableStateOf(false) }
+    var drawing by remember { mutableStateOf(false) }
+    var generation by remember { mutableIntStateOf(0) }
+    val model = remember {
+        DigitalInkRecognitionModel.builder(DigitalInkRecognitionModelIdentifier.fromLanguageTag("en-US")!!).build()
+    }
+    val recognizer = remember { DigitalInkRecognition.getClient(DigitalInkRecognizerOptions.builder(model).build()) }
+    DisposableEffect(recognizer) { onDispose { recognizer.close() } }
+    LaunchedEffect(retry) {
+        ready = false
+        modelDownloadFailed = false
+        status = "Preparing handwriting model…"
+        val downloaded = withTimeoutOrNull(30_000) {
+            suspendCancellableCoroutine { continuation ->
+                RemoteModelManager.getInstance().download(model, DownloadConditions.Builder().build())
+                    .addOnSuccessListener { if (continuation.isActive) continuation.resume(true) }
+                    .addOnFailureListener { if (continuation.isActive) continuation.resume(false) }
+            }
+        } ?: false
+        ready = downloaded
+        modelDownloadFailed = !downloaded
+        status = if (downloaded) "Draw a letter. Scribble to delete."
+        else "Model download failed. Check your connection and retry."
+    }
+    LaunchedEffect(revision, ready, busy, drawing) {
+        if (strokes.isEmpty() || !ready || busy || drawing) return@LaunchedEffect
+        delay(700)
+        val captured = strokes
+        strokes = emptyList()
+        run {
+            val builder = Ink.builder()
+            captured.forEach { stroke ->
+                val inkStroke = Ink.Stroke.builder()
+                stroke.forEach { inkStroke.addPoint(Ink.Point.create(it.x, it.y, it.time)) }
+                builder.addStroke(inkStroke.build())
+            }
+            busy = true
+            val requestGeneration = generation
+            recognizer.recognize(builder.build())
+                .addOnSuccessListener { result ->
+                    if (generation == requestGeneration) {
+                        val character = firstLetter(result.candidates.map { it.text })
+                        if (character != null) {
+                            diagnostics.log("recognized", character)
+                            if (diagnosticsEnabled) {
+                                lastRecognizedCharacter = character
+                                lastRecognizedSessionId = diagnostics.activeSessionId()
+                            }
+                            query += character
+                            status = "Added $character."
+                        } else { diagnostics.log("rejected"); status = "Character not recognized. Try again." }
+                    }
+                    busy = false
+                }
+                .addOnFailureListener { if (generation == requestGeneration) status = "Recognition failed. Try again."; busy = false }
+        }
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) usageRevision++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val usageManager = remember { context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager }
+    val appOps = remember { context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager }
+    val usageAllowed = remember(usageRevision) { appOps.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), context.packageName) == AppOpsManager.MODE_ALLOWED }
+    val systemUsage = remember(usageAllowed, usageRevision) {
+        if (usageAllowed) {
+            try {
+                usageManager.queryAndAggregateUsageStats(System.currentTimeMillis() - 30L * 86_400_000, System.currentTimeMillis())
+            } catch (_: SecurityException) {
+                emptyMap()
+            }
+        } else emptyMap()
+    }
+    var semanticScores by remember { mutableStateOf<Map<String, Double>>(emptyMap()) }
+    var semanticIndexRevision by remember { mutableIntStateOf(0) }
+    val semanticSearch by produceState<SemanticSearch?>(initialValue = null) {
+        var search: SemanticSearch? = null
+        try {
+            withContext(Dispatchers.Default) {
+                search = try { SemanticSearch(context.applicationContext) } catch (_: Exception) { null }
+            }
+            value = search
+            awaitCancellation()
+        } finally {
+            withContext(NonCancellable + Dispatchers.Default) { search?.close() }
+        }
+    }
+    LaunchedEffect(semanticSearch, apps) {
+        val search = semanticSearch
+        if (search != null) {
+            val descriptions = apps.associate { it.packageName to it.description }
+            val indexed = withContext(Dispatchers.Default) {
+                try { search.index(descriptions) { isActive } } catch (_: Exception) { false }
+            }
+            if (indexed) semanticIndexRevision++
+        }
+    }
+    LaunchedEffect(query, semanticSearch, apps, semanticIndexRevision) {
+        semanticScores = emptyMap()
+        val search = semanticSearch
+        if (query.length >= 3 && search != null) {
+            val currentQuery = query
+            semanticScores = withContext(Dispatchers.Default) {
+                try { search.scores(currentQuery) } catch (_: Exception) { emptyMap() }
+            }
+        }
+    }
+    val suggestions = remember(apps, query, launchRevision, systemUsage, semanticScores) {
+        val now = System.currentTimeMillis()
+        val usageScores = apps.associate { app ->
+            val count = preferences.getInt("count:${app.packageName}", 0)
+            val last = preferences.getLong("last:${app.packageName}", 0L)
+            val systemLast = systemUsage[app.packageName]?.lastTimeUsed ?: 0L
+            val systemScore = if (systemLast > 0L) usageScore(1, systemLast, now) else 0.0
+            app.packageName to maxOf(usageScore(count, last, now), systemScore)
+        }
+        rankApps(apps, query, usageScores, semanticScores)
+    }
+    val scrubDistance = with(LocalDensity.current) { 24.dp.toPx() }
+    Box(Modifier.fillMaxSize().pointerInput(diagnosticsEnabled) {
+        if (diagnosticsEnabled) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                val initialHitRevision = suggestionHitRevision
+                var moved = false
+                var ended = false
+                do {
+                    val event = awaitPointerEvent(PointerEventPass.Final)
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) moved = true
+                    if (!change.pressed) ended = true
+                } while (change.pressed)
+                val bounds = suggestionBounds
+                if (ended && !moved && initialHitRevision == suggestionHitRevision &&
+                    bounds != null && down.position.y >= bounds.top && down.position.y <= bounds.bottom
+                ) {
+                    diagnostics.log("suggestion_area_tap")
+                }
+            }
+        }
+    }) {
+        Canvas(Modifier.fillMaxSize().background(Color.White).pointerInput(ready) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                if (!ready) return@awaitEachGesture
+                drawing = true
+                if (firstStrokeAt == 0L) { firstStrokeAt = System.currentTimeMillis(); diagnostics.log("session_start"); diagnostics.log("first_stroke") }
+                val points = mutableListOf(InkPoint(down.position.x, down.position.y, down.uptimeMillis))
+                down.consume()
+                try {
+                    do {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        points.add(InkPoint(change.position.x, change.position.y, change.uptimeMillis))
+                        change.consume()
+                    } while (change.pressed)
+                } finally {
+                    drawing = false
+                }
+                if (isScrub(points, scrubDistance)) {
+                    diagnostics.log("scrub")
+                    generation++
+                    strokes = emptyList()
+                    query = query.dropLast(1)
+                    status = "Last character removed."
+                    revision++
+                } else {
+                    val centroid = points.map { it.x }.average().toFloat() / size.width
+                    averageX = averageX * 0.7f + centroid * 0.3f
+                    if (averageX < 0.44f) inferredRight = false
+                    if (averageX > 0.56f) inferredRight = true
+                    strokes = strokes + listOf(points)
+                    revision++
+                }
+            }
+        }) {
+            strokes.forEach { stroke ->
+                stroke.zipWithNext().forEach { (a, b) ->
+                    drawLine(Color(0xFF405E59), Offset(a.x, a.y), Offset(b.x, b.y), strokeWidth = 5.dp.toPx())
+                }
+            }
+        }
+        Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(16.dp)) {
+            Text("In Your Hand", style = MaterialTheme.typography.headlineSmall)
+            Text(if (query.isEmpty()) "Draw to search" else query, style = MaterialTheme.typography.headlineMedium)
+            Text(if (launchMessage.isNotEmpty()) launchMessage else status, style = MaterialTheme.typography.bodyMedium)
+            FlowRow {
+                TextButton(onClick = { diagnostics.log("delete"); generation++; query = query.dropLast(1); strokes = emptyList(); revision++ }) { Text("Delete") }
+                TextButton(onClick = { diagnostics.log("clear"); if (firstStrokeAt != 0L) diagnostics.log("session_end", "cleared"); firstStrokeAt = 0L; generation++; query = ""; strokes = emptyList(); revision++ }) { Text("Clear") }
+                TextButton(onClick = {
+                    hand = when (hand) { "auto" -> "left"; "left" -> "right"; else -> "auto" }
+                    preferences.edit().putString("hand", hand).apply()
+                }) { Text(when (hand) { "left" -> "Left"; "right" -> "Right"; else -> "Auto" }) }
+                Box {
+                    TextButton(onClick = { menuExpanded = true }) { Text("More") }
+                    DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                        DropdownMenuItem(text = { Text("Usage access") }, onClick = {
+                            menuExpanded = false
+                            context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                            usageRevision++
+                        })
+                        DropdownMenuItem(text = { Text(if (diagnosticsEnabled) "Logging on" else "Logging off") }, onClick = {
+                            menuExpanded = false
+                            if (diagnosticsEnabled && firstStrokeAt != 0L) diagnostics.log("session_end", "logging disabled")
+                            diagnosticsEnabled = !diagnosticsEnabled
+                            diagnostics.enabled = diagnosticsEnabled
+                            lastRecognizedCharacter = null
+                            lastRecognizedSessionId = null
+                            lastLaunchedPackage = null
+                            lastLaunchedSessionId = null
+                            firstStrokeAt = 0L
+                        })
+                        if (diagnosticsEnabled && lastRecognizedCharacter != null) {
+                            DropdownMenuItem(text = { Text("Mark last letter incorrect") }, onClick = {
+                                diagnostics.log("recognition_error", lastRecognizedCharacter.orEmpty(), lastRecognizedSessionId)
+                                lastRecognizedCharacter = null
+                                lastRecognizedSessionId = null
+                                menuExpanded = false
+                                status = "Recognition error recorded."
+                            })
+                        }
+                        if (diagnosticsEnabled && lastLaunchedPackage != null) {
+                            DropdownMenuItem(text = { Text("Mark last app incorrect") }, onClick = {
+                                diagnostics.log("wrong_app", lastLaunchedPackage.orEmpty(), lastLaunchedSessionId)
+                                lastLaunchedPackage = null
+                                lastLaunchedSessionId = null
+                                menuExpanded = false
+                                status = "Wrong app recorded."
+                            })
+                        }
+                        val latestSessionId = diagnostics.latestSessionId()
+                        if (latestSessionId != null) {
+                            DropdownMenuItem(text = { Text("Export last session") }, onClick = {
+                                menuExpanded = false
+                                exportSessionId = latestSessionId
+                                export.launch("launcher-session.csv")
+                            })
+                        }
+                        DropdownMenuItem(text = { Text("Export log") }, onClick = {
+                            menuExpanded = false
+                            exportSessionId = null
+                            export.launch("launcher-events.csv")
+                        })
+                    }
+                }
+            }
+            if (modelDownloadFailed) {
+                TextButton(onClick = { retry++ }) { Text("Retry download") }
+            }
+            Spacer(Modifier.weight(1f))
+            Spacer(Modifier.height(12.dp))
+            Text("Suggestions", style = MaterialTheme.typography.titleMedium)
+            if (suggestions.isEmpty()) {
+                Text(if (apps.isEmpty()) "No launchable apps found." else "No matching apps.")
+            }
+            LazyColumn(
+                Modifier.fillMaxWidth(0.7f)
+                    .align(if (hand == "right" || hand == "auto" && inferredRight) Alignment.End else Alignment.Start)
+                    .heightIn(max = 220.dp)
+                    .onGloballyPositioned { suggestionBounds = it.boundsInRoot() }
+            ) {
+                items(suggestions, key = { "${it.packageName}/${it.className}" }) { app ->
+                    TextButton(onClick = {
+                        suggestionHitRevision++
+                        diagnostics.log("suggestion_hit", app.packageName)
+                        if (onLaunch(app)) {
+                            diagnostics.log("launch", "${app.packageName},elapsed_ms=${if (firstStrokeAt == 0L) -1 else System.currentTimeMillis() - firstStrokeAt}")
+                            if (diagnosticsEnabled) {
+                                lastLaunchedPackage = app.packageName
+                                lastLaunchedSessionId = diagnostics.activeSessionId()
+                            }
+                            diagnostics.log("session_end", "launched")
+                            firstStrokeAt = 0L
+                            preferences.edit().putInt("count:${app.packageName}", preferences.getInt("count:${app.packageName}", 0) + 1)
+                                .putLong("last:${app.packageName}", System.currentTimeMillis()).apply()
+                            launchRevision++
+                        } else {
+                            diagnostics.log("launch_failed", app.packageName)
+                        }
+                    }, modifier = Modifier.fillMaxWidth()) { Text(app.label) }
+                }
+            }
+        }
+    }
+}

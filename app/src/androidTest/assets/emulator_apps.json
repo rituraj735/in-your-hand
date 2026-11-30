@@ -1,0 +1,16 @@
+{
+  "apps": [
+    {
+      "label": "A Sample Launch",
+      "packageName": "com.inyourhand.test",
+      "activityName": "com.inyourhand.TestLaunchActivity",
+      "expectedScreenText": "Sample app opened"
+    },
+    {
+      "label": "Meals sample",
+      "packageName": "com.inyourhand.fixture.meals",
+      "activityName": "com.inyourhand.fixture.meals.MainActivity",
+      "expectedScreenText": "Sample meals app opened"
+    }
+  ]
+}
