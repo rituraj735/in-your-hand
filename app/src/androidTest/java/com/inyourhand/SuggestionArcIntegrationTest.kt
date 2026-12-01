@@ -17,6 +17,7 @@ class SuggestionArcIntegrationTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val prefs = context.getSharedPreferences("launcher", Context.MODE_PRIVATE)
         val oldHand = prefs.getString("hand", null)
+        val oldAutoRight = prefs.all["auto_right"]
         val oldCount = prefs.all["count:com.inyourhand.test"]
         val oldLast = prefs.all["last:com.inyourhand.test"]
         try {
@@ -41,7 +42,7 @@ class SuggestionArcIntegrationTest {
                 assertTrue(device.wait(Until.hasObject(By.text("More apps (2/2)")), 5000))
                 device.findObject(By.text("More apps (2/2)")).click()
                 device.findObject(By.text("Right")).click() // right -> auto
-                device.findObject(By.text("Auto")).click() // auto -> left
+                device.findObject(By.text("Auto: Right")).click() // auto -> left
                 val left = device.wait(Until.findObject(By.text("A Sample Launch")), 5000)
                 assertTrue("Left placement should mirror the top option", left != null && left.visibleBounds.centerX() < device.displayWidth / 2)
                 left.click()
@@ -51,6 +52,7 @@ class SuggestionArcIntegrationTest {
         } finally {
             val editor = prefs.edit()
             if (oldHand == null) editor.remove("hand") else editor.putString("hand", oldHand)
+            if (oldAutoRight == null) editor.remove("auto_right") else editor.putBoolean("auto_right", oldAutoRight as Boolean)
             if (oldCount == null) editor.remove("count:com.inyourhand.test") else editor.putInt("count:com.inyourhand.test", oldCount as Int)
             if (oldLast == null) editor.remove("last:com.inyourhand.test") else editor.putLong("last:com.inyourhand.test", oldLast as Long)
             editor.commit()

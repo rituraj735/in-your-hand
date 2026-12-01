@@ -114,8 +114,17 @@ private fun LauncherScreen(apps: List<LaunchableApp>, launchMessage: String, onL
     val context = LocalContext.current
     val preferences = remember { context.getSharedPreferences("launcher", android.content.Context.MODE_PRIVATE) }
     var hand by remember { mutableStateOf(preferences.getString("hand", "auto") ?: "auto") }
-    var inferredRight by remember { mutableStateOf(true) }
-    var averageX by remember { mutableFloatStateOf(0.5f) }
+    var inferredRight by rememberSaveable { mutableStateOf(preferences.getBoolean("auto_right", true)) }
+    var autoSideLocked by rememberSaveable { mutableStateOf(false) }
+    var calibration by remember { mutableStateOf(HandCalibration.load(preferences)) }
+    val handDetector = remember(calibration) { calibration?.let(::HandSwitchDetector) }
+    var calibrationOpen by remember { mutableStateOf(false) }
+    var calibrationStep by remember { mutableIntStateOf(0) }
+    var capturePhase by remember { mutableIntStateOf(0) }
+    var calibrationLeft by remember { mutableStateOf<GravityVector?>(null) }
+    var calibrationMessage by remember { mutableStateOf("") }
+    var calibrationSamples by remember { mutableStateOf<MutableList<GravityVector>?>(null) }
+    var touchingArc by remember { mutableStateOf(false) }
     var usageRevision by remember { mutableIntStateOf(0) }
     var launchRevision by remember { mutableIntStateOf(0) }
     val diagnostics = remember { Diagnostics(context) }
@@ -211,6 +220,62 @@ private fun LauncherScreen(apps: List<LaunchableApp>, launchMessage: String, onL
         }
     }
     val lifecycleOwner = LocalLifecycleOwner.current
+    val onGravity by rememberUpdatedState<(GravityVector, Long) -> Unit> { reading, timestamp ->
+        calibrationSamples?.add(reading)
+        val detector = handDetector
+        if (hand == "auto" && detector != null && !drawing && !touchingArc && !calibrationOpen && !menuExpanded) {
+            val nextRight = detector.update(reading, timestamp, inferredRight)
+            if (nextRight != inferredRight) {
+                inferredRight = nextRight
+                preferences.edit().putBoolean("auto_right", nextRight).apply()
+            }
+        } else detector?.reset()
+    }
+    val gravityMonitor = remember(context) { GravityMonitor(context) { reading, timestamp -> onGravity(reading, timestamp) } }
+    var sensorRunning by remember { mutableStateOf(false) }
+    DisposableEffect(lifecycleOwner, gravityMonitor, hand, calibrationOpen, calibration) {
+        fun start() { if ((hand == "auto" && calibration != null || calibrationOpen) && !sensorRunning) sensorRunning = gravityMonitor.start() }
+        fun stop() { gravityMonitor.stop(); sensorRunning = false; handDetector?.reset() }
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START) start()
+            if (event == Lifecycle.Event.ON_STOP) stop()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) start()
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer); stop() }
+    }
+    LaunchedEffect(capturePhase, calibrationOpen) {
+        if (!calibrationOpen || capturePhase == 0) return@LaunchedEffect
+        val phase = capturePhase
+        delay(1600)
+        val samples = mutableListOf<GravityVector>()
+        calibrationSamples = samples
+        delay(1400)
+        calibrationSamples = null
+        val result = GravityVector.average(samples)
+        when {
+            result == null -> calibrationMessage = "Could not get a stable reading. Hold still and try again."
+            phase == 1 -> { calibrationLeft = result; calibrationStep = 1; calibrationMessage = "" }
+            else -> {
+                val next = calibrationLeft?.let { HandCalibration(it, result) }
+                if (next == null || !next.usable()) {
+                    calibrationLeft = null
+                    calibrationStep = 0
+                    calibrationMessage = "The two grips had nearly the same phone angle. Try again with distinct, comfortable angles."
+                } else {
+                    next.save(preferences)
+                    calibration = next
+                    hand = "auto"
+                    inferredRight = true
+                    autoSideLocked = false
+                    preferences.edit().putString("hand", "auto").putBoolean("auto_right", true).apply()
+                    calibrationOpen = false
+                    status = "Automatic switching calibrated. Test both hands."
+                }
+            }
+        }
+        capturePhase = 0
+    }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) usageRevision++
@@ -293,6 +358,7 @@ private fun LauncherScreen(apps: List<LaunchableApp>, launchMessage: String, onL
             }
             diagnostics.log("session_end", "launched")
             firstStrokeAt = 0L
+            autoSideLocked = false
             preferences.edit().putInt("count:${app.packageName}", preferences.getInt("count:${app.packageName}", 0) + 1)
                 .putLong("last:${app.packageName}", System.currentTimeMillis()).apply()
             launchRevision++
@@ -327,17 +393,22 @@ private fun LauncherScreen(apps: List<LaunchableApp>, launchMessage: String, onL
                 val segment = if (arcActive) suggestionBounds?.let { arcSegmentAt(it, rightSide, down.position.x, down.position.y) } else null
                 if (segment != null && segment < visibleSuggestions.size) {
                     down.consume()
-                    var end = down.position
-                    var pressed: Boolean
-                    do {
-                        val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
-                        end = change.position
-                        pressed = change.pressed
-                        change.consume()
-                    } while (pressed)
-                    if ((end - down.position).getDistance() <= viewConfiguration.touchSlop &&
-                        suggestionBounds?.let { arcSegmentAt(it, rightSide, end.x, end.y) } == segment) {
-                        selectSuggestion(visibleSuggestions[segment])
+                    touchingArc = true
+                    try {
+                        var end = down.position
+                        var pressed: Boolean
+                        do {
+                            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                            end = change.position
+                            pressed = change.pressed
+                            change.consume()
+                        } while (pressed)
+                        if ((end - down.position).getDistance() <= viewConfiguration.touchSlop &&
+                            suggestionBounds?.let { arcSegmentAt(it, rightSide, end.x, end.y) } == segment) {
+                            selectSuggestion(visibleSuggestions[segment])
+                        }
+                    } finally {
+                        touchingArc = false
                     }
                     return@awaitEachGesture
                 }
@@ -361,13 +432,19 @@ private fun LauncherScreen(apps: List<LaunchableApp>, launchMessage: String, onL
                     generation++
                     strokes = emptyList()
                     query = query.dropLast(1)
+                    if (query.isEmpty()) autoSideLocked = false
                     status = "Last character removed."
                     revision++
                 } else {
-                    val centroid = points.map { it.x }.average().toFloat() / size.width
-                    averageX = averageX * 0.7f + centroid * 0.3f
-                    if (averageX < 0.44f) inferredRight = false
-                    if (averageX > 0.56f) inferredRight = true
+                    val strokeLength = points.zipWithNext().sumOf { (a, b) ->
+                        kotlin.math.hypot((b.x - a.x).toDouble(), (b.y - a.y).toDouble())
+                    }
+                    if (hand == "auto" && (calibration == null || !sensorRunning) && !autoSideLocked && strokeLength >= scrubDistance) {
+                        val centroid = points.map { it.x }.average().toFloat() / size.width
+                        inferredRight = initialAutoSide(centroid, inferredRight)
+                        preferences.edit().putBoolean("auto_right", inferredRight).apply()
+                        autoSideLocked = true
+                    }
                     strokes = strokes + listOf(points)
                     revision++
                 }
@@ -384,15 +461,27 @@ private fun LauncherScreen(apps: List<LaunchableApp>, launchMessage: String, onL
             Text(if (query.isEmpty()) "Draw to search" else query, style = MaterialTheme.typography.headlineMedium)
             Text(if (launchMessage.isNotEmpty()) launchMessage else status, style = MaterialTheme.typography.bodyMedium)
             FlowRow {
-                TextButton(onClick = { diagnostics.log("delete"); generation++; query = query.dropLast(1); strokes = emptyList(); revision++ }) { Text("Delete") }
-                TextButton(onClick = { diagnostics.log("clear"); if (firstStrokeAt != 0L) diagnostics.log("session_end", "cleared"); firstStrokeAt = 0L; generation++; query = ""; strokes = emptyList(); revision++ }) { Text("Clear") }
+                TextButton(onClick = { diagnostics.log("delete"); generation++; query = query.dropLast(1); if (query.isEmpty()) autoSideLocked = false; strokes = emptyList(); revision++ }) { Text("Delete") }
+                TextButton(onClick = { diagnostics.log("clear"); if (firstStrokeAt != 0L) diagnostics.log("session_end", "cleared"); firstStrokeAt = 0L; generation++; query = ""; strokes = emptyList(); autoSideLocked = false; revision++ }) { Text("Clear") }
                 TextButton(onClick = {
+                    val previousHand = hand
                     hand = when (hand) { "auto" -> "left"; "left" -> "right"; else -> "auto" }
-                    preferences.edit().putString("hand", hand).apply()
-                }) { Text(when (hand) { "left" -> "Left"; "right" -> "Right"; else -> "Auto" }) }
+                    if (hand != "auto") inferredRight = hand == "right"
+                    else if (previousHand != "auto") inferredRight = previousHand == "right"
+                    autoSideLocked = query.isNotEmpty() || strokes.isNotEmpty() || busy || drawing
+                    preferences.edit().putString("hand", hand).putBoolean("auto_right", inferredRight).apply()
+                }) { Text(when (hand) { "left" -> "Left"; "right" -> "Right"; else -> if (inferredRight) "Auto: Right" else "Auto: Left" }) }
                 Box {
                     TextButton(onClick = { menuExpanded = true }) { Text("More") }
                     DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                        DropdownMenuItem(text = { Text("Calibrate automatic switching") }, onClick = {
+                            menuExpanded = false
+                            calibrationStep = 0
+                            calibrationLeft = null
+                            calibrationMessage = ""
+                            capturePhase = 0
+                            calibrationOpen = true
+                        })
                         DropdownMenuItem(text = { Text("Usage access") }, onClick = {
                             menuExpanded = false
                             context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
@@ -443,6 +532,11 @@ private fun LauncherScreen(apps: List<LaunchableApp>, launchMessage: String, onL
                     }
                 }
             }
+            if (hand == "auto" && calibration == null) {
+                Text("To switch hands automatically, calibrate in More.", style = MaterialTheme.typography.bodySmall)
+            } else if (hand == "auto" && !sensorRunning) {
+                Text("Motion sensor unavailable; using stroke placement.", style = MaterialTheme.typography.bodySmall)
+            }
             if (modelDownloadFailed) {
                 TextButton(onClick = { retry++ }) { Text("Retry download") }
             }
@@ -483,6 +577,35 @@ private fun LauncherScreen(apps: List<LaunchableApp>, launchMessage: String, onL
                     }
                 }
             }
+        }
+        if (calibrationOpen) {
+            fun dismissCalibration() {
+                calibrationSamples = null
+                capturePhase = 0
+                calibrationOpen = false
+            }
+            AlertDialog(
+                onDismissRequest = { dismissCalibration() },
+                title = { Text("Calibrate hand switching") },
+                text = {
+                    Column {
+                        Text(if (calibrationStep == 0) "Hold the phone naturally in your left hand, tap Capture left, then hold still for 3 seconds."
+                        else "Hold it naturally in your right hand, tap Capture right, then hold still for 3 seconds.")
+                        Spacer(Modifier.height(8.dp))
+                        Text("Switching uses phone angle and may not work when both grips have a similar angle.", style = MaterialTheme.typography.bodySmall)
+                        if (!gravityMonitor.available || !sensorRunning) Text("Motion sensor unavailable. Use manual Left or Right placement.")
+                        if (calibrationMessage.isNotEmpty()) Text(calibrationMessage)
+                        if (capturePhase != 0) Text("Hold still…")
+                    }
+                },
+                confirmButton = {
+                    TextButton(enabled = capturePhase == 0 && sensorRunning, onClick = {
+                        calibrationMessage = ""
+                        capturePhase = if (calibrationStep == 0) 1 else 2
+                    }) { Text(if (calibrationStep == 0) "Capture left" else "Capture right") }
+                },
+                dismissButton = { TextButton(onClick = { dismissCalibration() }) { Text("Cancel") } }
+            )
         }
     }
 }
