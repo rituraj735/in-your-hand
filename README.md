@@ -16,6 +16,8 @@ The English handwriting model requires a network connection for its first downlo
 
 The bundled model source, license and checksum are listed in `app/src/main/assets/MODEL_LICENSE.txt`. To regenerate the curated vectors, use Python 3.11 with `mediapipe==1.2.3` and run `python tools/generate_embeddings.py`.
 
+Suggestions appear in a four-slot arc at the chosen side of the screen; tap an occupied segment to launch its app. When more matches are available, **More apps** cycles through them. In a short window such as landscape, suggestions switch to a scrollable list so labels and touch targets remain usable. Long labels may be abbreviated in the arc; accessibility services can read the complete name.
+
 ## Emulator launch fixture
 
 `app/src/androidTest/assets/emulator_apps.json` describes a sample launch target. The Android test APK supplies the matching `A Sample Launch` activity, so it must be installed on the emulator before the launcher can discover it. Build both APKs with `./gradlew assembleDebug assembleDebugAndroidTest`, then install them on the emulator:

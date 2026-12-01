@@ -39,6 +39,8 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.google.mlkit.common.model.DownloadConditions
 import com.google.mlkit.common.model.RemoteModelManager
@@ -124,6 +126,7 @@ private fun LauncherScreen(apps: List<LaunchableApp>, launchMessage: String, onL
     var lastLaunchedSessionId by rememberSaveable { mutableStateOf<String?>(null) }
     var exportSessionId by rememberSaveable { mutableStateOf<String?>(null) }
     var suggestionBounds by remember { mutableStateOf<Rect?>(null) }
+    var arcActive by remember { mutableStateOf(false) }
     var suggestionHitRevision by remember { mutableIntStateOf(0) }
     var menuExpanded by remember { mutableStateOf(false) }
     var firstStrokeAt by remember { mutableLongStateOf(0L) }
@@ -272,6 +275,29 @@ private fun LauncherScreen(apps: List<LaunchableApp>, launchMessage: String, onL
         }
         rankApps(apps, query, usageScores, semanticScores)
     }
+    var suggestionPage by rememberSaveable { mutableIntStateOf(0) }
+    LaunchedEffect(query) { suggestionPage = 0 }
+    val pageCount = maxOf(1, (suggestions.size + 3) / 4)
+    val page = suggestionPage.coerceIn(0, pageCount - 1)
+    val visibleSuggestions = suggestions.drop(page * 4).take(4)
+    LaunchedEffect(suggestions.isEmpty()) { if (suggestions.isEmpty()) { suggestionBounds = null; arcActive = false } }
+    val rightSide = hand == "right" || hand == "auto" && inferredRight
+    val selectSuggestion: (LaunchableApp) -> Unit = { app ->
+        suggestionHitRevision++
+        diagnostics.log("suggestion_hit", app.packageName)
+        if (onLaunch(app)) {
+            diagnostics.log("launch", "${app.packageName},elapsed_ms=${if (firstStrokeAt == 0L) -1 else System.currentTimeMillis() - firstStrokeAt}")
+            if (diagnosticsEnabled) {
+                lastLaunchedPackage = app.packageName
+                lastLaunchedSessionId = diagnostics.activeSessionId()
+            }
+            diagnostics.log("session_end", "launched")
+            firstStrokeAt = 0L
+            preferences.edit().putInt("count:${app.packageName}", preferences.getInt("count:${app.packageName}", 0) + 1)
+                .putLong("last:${app.packageName}", System.currentTimeMillis()).apply()
+            launchRevision++
+        } else diagnostics.log("launch_failed", app.packageName)
+    }
     val scrubDistance = with(LocalDensity.current) { 24.dp.toPx() }
     Box(Modifier.fillMaxSize().pointerInput(diagnosticsEnabled) {
         if (diagnosticsEnabled) {
@@ -295,9 +321,26 @@ private fun LauncherScreen(apps: List<LaunchableApp>, launchMessage: String, onL
             }
         }
     }) {
-        Canvas(Modifier.fillMaxSize().background(Color.White).pointerInput(ready) {
+        Canvas(Modifier.fillMaxSize().background(Color.White).pointerInput(ready, visibleSuggestions, rightSide, arcActive) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
+                val segment = if (arcActive) suggestionBounds?.let { arcSegmentAt(it, rightSide, down.position.x, down.position.y) } else null
+                if (segment != null && segment < visibleSuggestions.size) {
+                    down.consume()
+                    var end = down.position
+                    var pressed: Boolean
+                    do {
+                        val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                        end = change.position
+                        pressed = change.pressed
+                        change.consume()
+                    } while (pressed)
+                    if ((end - down.position).getDistance() <= viewConfiguration.touchSlop &&
+                        suggestionBounds?.let { arcSegmentAt(it, rightSide, end.x, end.y) } == segment) {
+                        selectSuggestion(visibleSuggestions[segment])
+                    }
+                    return@awaitEachGesture
+                }
                 if (!ready) return@awaitEachGesture
                 drawing = true
                 if (firstStrokeAt == 0L) { firstStrokeAt = System.currentTimeMillis(); diagnostics.log("session_start"); diagnostics.log("first_stroke") }
@@ -403,37 +446,41 @@ private fun LauncherScreen(apps: List<LaunchableApp>, launchMessage: String, onL
             if (modelDownloadFailed) {
                 TextButton(onClick = { retry++ }) { Text("Retry download") }
             }
-            Spacer(Modifier.weight(1f))
-            Spacer(Modifier.height(12.dp))
-            Text("Suggestions", style = MaterialTheme.typography.titleMedium)
-            if (suggestions.isEmpty()) {
-                Text(if (apps.isEmpty()) "No launchable apps found." else "No matching apps.")
-            }
-            LazyColumn(
-                Modifier.fillMaxWidth(0.7f)
-                    .align(if (hand == "right" || hand == "auto" && inferredRight) Alignment.End else Alignment.Start)
-                    .heightIn(max = 220.dp)
-                    .onGloballyPositioned { suggestionBounds = it.boundsInRoot() }
-            ) {
-                items(suggestions, key = { "${it.packageName}/${it.className}" }) { app ->
-                    TextButton(onClick = {
-                        suggestionHitRevision++
-                        diagnostics.log("suggestion_hit", app.packageName)
-                        if (onLaunch(app)) {
-                            diagnostics.log("launch", "${app.packageName},elapsed_ms=${if (firstStrokeAt == 0L) -1 else System.currentTimeMillis() - firstStrokeAt}")
-                            if (diagnosticsEnabled) {
-                                lastLaunchedPackage = app.packageName
-                                lastLaunchedSessionId = diagnostics.activeSessionId()
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                if (suggestions.isEmpty()) {
+                    Text(if (apps.isEmpty()) "No launchable apps found." else "No matching apps.",
+                        modifier = Modifier.align(Alignment.BottomCenter))
+                } else {
+                    val pageControlHeight = if (pageCount > 1) 48.dp else 0.dp
+                    val radius = minOf(170.dp, maxWidth, ((maxHeight - pageControlHeight) / 2).coerceAtLeast(0.dp))
+                    if (radius < 120.dp) {
+                        SideEffect { arcActive = false }
+                        LazyColumn(Modifier.width(minOf(220.dp, maxWidth)).fillMaxHeight()
+                            .align(if (rightSide) Alignment.BottomEnd else Alignment.BottomStart)
+                            .semantics { contentDescription = "App suggestions" }
+                            .onGloballyPositioned { suggestionBounds = it.boundsInRoot() }) {
+                            items(suggestions, key = { "${it.packageName}/${it.className}" }) { app ->
+                                TextButton(onClick = { selectSuggestion(app) }, modifier = Modifier.fillMaxWidth()) {
+                                    Text(app.label, maxLines = 1)
+                                }
                             }
-                            diagnostics.log("session_end", "launched")
-                            firstStrokeAt = 0L
-                            preferences.edit().putInt("count:${app.packageName}", preferences.getInt("count:${app.packageName}", 0) + 1)
-                                .putLong("last:${app.packageName}", System.currentTimeMillis()).apply()
-                            launchRevision++
-                        } else {
-                            diagnostics.log("launch_failed", app.packageName)
                         }
-                    }, modifier = Modifier.fillMaxWidth()) { Text(app.label) }
+                    } else {
+                        SideEffect { arcActive = true }
+                        Column(Modifier.align(if (rightSide) Alignment.BottomEnd else Alignment.BottomStart),
+                            horizontalAlignment = if (rightSide) Alignment.End else Alignment.Start) {
+                            SuggestionArc(visibleSuggestions, rightSide,
+                                modifier = Modifier.size(radius, radius * 2)
+                                    .semantics { contentDescription = "App suggestions" }
+                                    .onGloballyPositioned { suggestionBounds = it.boundsInRoot() },
+                                onSelect = selectSuggestion)
+                            if (pageCount > 1) {
+                                TextButton(onClick = { suggestionPage = (page + 1) % pageCount }) {
+                                    Text("More apps (${page + 1}/$pageCount)")
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
