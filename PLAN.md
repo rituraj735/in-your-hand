@@ -4,7 +4,17 @@
 
 While actively working, report progress every 30 minutes in one line covering current work and the next step.
 
+Scrub follow-up after the phone reports: the original recognizer required 24 dp of horizontal travel for each reversal and measured from sampled anchors. The first revision measured from local extremes and added diagonal and vertical axes, but the user still saw a scrub recognized as a letter. The follow-up retains historical touch samples Android batches between events, reduces the per-leg threshold to 12 dp, and accepts two reversals when the stroke closely retraces itself. Wider scribbles still need three reversals. Auto placement retains its original stroke-length threshold. The build, unit tests, and lint passed. A very fast injected compact scrub missed on the OnePlus, while the same path with more samples passed in the three-test phone run. The revised build was installed on the OnePlus and left open for a real-thumb retest.
+
 On December 6, 2026, a formative inspection covered all ten Nielsen heuristics. Findings, provisional severity ratings, and four supporting emulator checks are recorded in [the evaluation worksheet](docs/HEURISTIC_EVALUATION.md). Independent ratings and hands-on phone checks remain pending.
+
+A second pass on the revised build covered the same ten heuristics. Seven fresh emulator checks passed. The remaining priority is scrub reliability and clearer recovery guidance. The next evidence needed is the owner's real-thumb scrub on the revised build and a hands-on check of reach and calibrated switching. See [the second inspection](docs/HEURISTIC_EVALUATION.md#second-formative-inspection-december-6-2026).
+
+The latest scrub build also passed four targeted emulator tests covering compact diagonal deletion, arc selection and intent search.
+
+The first inspection's recommendations are implemented. Recognition now shows progress and retains visible ink. Movement over an arc segment can become handwriting, while a tap still opens the suggestion. Placement moved beside the correction controls and describes the source Auto uses. Clear offers a six-second Undo, and correction controls are inactive when there is no query or ink. The app also shows query examples, offers recognizer alternatives through Change letter when available, and includes a replayable gesture guide in Settings. The worksheet records the changes and the follow-up questions for hands-on testing.
+
+Verification for the follow-up build used `./gradlew assembleDebug assembleDebugAndroidTest testDebugUnitTest lintDebug --no-daemon` (passed). Targeted ADB instrumentation preserved app data. The emulator suite reported `OK (20 tests)`, including skipped entries for the two phone-only checks and the opt-in calibration check. The opt-in calibration script then passed separately. After the phone was unlocked and reconnected, the OnePlus run reported `OK (6 tests)`. The runs exercised a scrub starting on an occupied wedge, tapping the same wedge to launch, Undo clear, and replayable help. The phone also passed the installed-app retrieval and end-to-end food launch checks. The next evaluation step is hands-on testing of reach, discoverability, and calibrated switching.
 
 ## Current status — 2026-12-01
 

@@ -46,7 +46,7 @@ class DiagnosticFeedbackTest {
                     point(.37f, .46f), point(.46f, .49f), point(.56f, .47f))
                 assertTrue(device.swipe(stroke, 5))
                 assertTrue(device.wait(Until.hasObject(By.text("Added c.")), 15_000))
-                device.findObject(By.text("More")).click()
+                device.findObject(By.text("Settings")).click()
                 val markLetter = device.wait(Until.findObject(By.text("Mark last letter incorrect")), 5000)
                 assertTrue("Recognition feedback must be available", markLetter != null)
                 markLetter.click()
@@ -58,8 +58,8 @@ class DiagnosticFeedbackTest {
                 sample.click()
                 assertTrue(device.wait(Until.hasObject(By.text("Sample app opened")), 5000))
                 device.pressBack()
-                assertTrue(device.wait(Until.hasObject(By.text("More")), 5000))
-                device.findObject(By.text("More")).click()
+                assertTrue(device.wait(Until.hasObject(By.text("Settings")), 5000))
+                device.findObject(By.text("Settings")).click()
                 val markApp = device.wait(Until.findObject(By.text("Mark last app incorrect")), 5000)
                 assertTrue("Wrong-app feedback must be available after returning", markApp != null)
                 markApp.click()
@@ -72,7 +72,7 @@ class DiagnosticFeedbackTest {
                 val session = diagnostics.sessionCsv(diagnostics.latestSessionId()!!)!!
                 assertTrue(session.contains(",recognition_error,\"c\""))
                 assertTrue(session.contains(",wrong_app,\"$packageName\""))
-                device.findObject(By.text("More")).click()
+                device.findObject(By.text("Settings")).click()
                 assertTrue(device.wait(Until.hasObject(By.text("Export last session")), 5000))
                 device.pressBack()
             }

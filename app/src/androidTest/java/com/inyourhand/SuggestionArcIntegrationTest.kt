@@ -1,6 +1,7 @@
 package com.inyourhand
 
 import android.content.Context
+import android.graphics.Point
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -34,7 +35,13 @@ class SuggestionArcIntegrationTest {
                 val arc = device.wait(Until.findObject(By.desc("App suggestions")), 5000)
                 assertTrue("Arc bounds must be discoverable", arc != null)
                 val bounds = arc.visibleBounds
-                device.click(bounds.right - bounds.width() / 10, bounds.top + bounds.height() / 20)
+                val wedge = Point(bounds.right - bounds.width() / 10, bounds.top + bounds.height() / 20)
+                val outside = Point(device.displayWidth / 2, wedge.y)
+                assertTrue(device.wait(Until.hasObject(By.text("Draw a letter. Scribble to delete.")), 45_000))
+                assertTrue(device.swipe(arrayOf(wedge, outside, wedge, outside, wedge), 5))
+                assertTrue("A stroke starting on a wedge should be handled as a scrub",
+                    device.wait(Until.hasObject(By.text("Last character removed.")), 5000))
+                device.click(wedge.x, wedge.y)
                 assertTrue("The wedge outside its label should launch the app", device.wait(Until.hasObject(By.text("Sample app opened")), 5000))
                 device.pressBack()
                 assertTrue(device.wait(Until.hasObject(By.text("A Sample Launch")), 5000))
@@ -43,7 +50,7 @@ class SuggestionArcIntegrationTest {
                 page.click()
                 assertTrue(device.wait(Until.hasObject(By.text("More apps (2/2)")), 5000))
                 device.findObject(By.text("More apps (2/2)")).click()
-                device.findObject(By.text("Hand: Right")).click()
+                device.findObject(By.text("Placement: Right")).click()
                 device.findObject(By.text("Left")).click()
                 val left = device.wait(Until.findObject(By.text("A Sample Launch")), 5000)
                 assertTrue("Left placement should mirror the top option", left != null && left.visibleBounds.centerX() < device.displayWidth / 2)

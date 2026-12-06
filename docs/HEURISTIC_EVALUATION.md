@@ -9,7 +9,7 @@ Each evaluator should inspect independently before the results are combined. Use
 3. Correct a recognized letter with the scrub gesture and finish the search.
 4. Use the app one-handed and check the position and reachability of suggestions in Auto, Left and Right modes.
 5. Draw an unrecognized stroke, observe the feedback, and recover while keeping the existing query.
-6. Open More, decline usage access and continue searching. If logging is enabled, use More to mark an incorrect last letter or an incorrect last app after returning to the launcher. Export the latest session or the complete optional log from More.
+6. Open Settings, decline usage access, and continue searching. If logging is enabled, use Settings to mark an incorrect last letter or the last opened app. Export the latest session or the complete optional log from Settings.
 
 ## Inspection
 
@@ -72,3 +72,34 @@ A single Codex-assisted inspection applied [Nielsen's ten usability heuristics](
 The ratings are provisional. The highest-impact follow-up is to check whether strokes starting on the arc are often lost during actual one-handed use. Also check whether people understand Auto before calibration and can reach the placement override without changing grip. Phone reach, real handwriting and hand switching require a separate hands-on pass. This inspection supplies no participant data or per-user error rates.
 
 Four supporting emulator checks passed during this inspection. They exercised drawing outside the former drawing panel, scrub and clear, the `food` intent search and fixture launch, and arc paging, manual mirroring and selection. These checks used injected input. A fresh model-download failure, real hand changes, and the diagnostics export flow were outside this inspection.
+
+## Changes after the first inspection
+
+| Findings | Change | Follow-up question for hands-on evaluation |
+|---|---|---|
+| 1 and 5. Recognition status and stroke routing | Ink stays visible during recognition and the status shows “Recognizing…”. A movement beginning over an occupied wedge can become handwriting once it passes the touch movement threshold. A stationary tap still opens the app. | Can users draw naturally across the arc and tell when a letter is still being processed? |
+| 2, 4 and 7. Placement and labels | Placement now sits below the suggestions and explains whether Auto follows drawing or calibrated tilt. Settings and More apps have distinct labels. | Can users find and reach Placement with either hand, and do they understand what Auto uses? |
+| 3 and 8. Correction controls | Clear offers a six-second Undo when there is text to restore. Delete and Clear are disabled when there is no text or pending ink. | Do users notice Undo in time and understand when the correction controls are available? |
+| 6 and 10. Discoverability and help | The blank search shows two example queries. Settings includes replayable drawing and scrub demonstrations. | Can a new user discover intent search and learn the scrub gesture without prompting? |
+| 9. Recovery from wrong letters | Change letter offers up to three other letters when the recognizer supplies alternatives. | Do the alternatives help users recover from letters that are repeatedly misrecognized? |
+
+## Second formative inspection, December 6, 2026
+
+This follow-up reviewed the revised prototype against the same ten heuristics and 0–4 severity scale. The inspected build was local commit `c1fc089` plus the uncommitted UI and scrub changes (debug APK SHA-256 `b470b1c3d13fce2ef078afe749c27a804e748e5a1dc732af8b3674647286ce28`). Evidence includes the running API 35 emulator, source inspection, the latest recorded OnePlus NE2211 checks, and the project owner's report that the previous scrub revision still entered a letter. This was one follow-up inspection with supporting automated input. Severity ratings concern remaining issues and are provisional.
+
+Seven fresh emulator checks passed in 42 seconds. They covered gesture help, handwriting and correction, Undo, arc drawing and selection, intent launch, placement stability, and preservation of the query after activity recreation. The emulator's UI hierarchy also confirmed that the two correction controls are disabled on the empty screen. The monitored phone results are from the preceding scrub-fix session on this APK.
+
+| Heuristic | Finding on the revised build | Remaining severity |
+|---|---|---:|
+| 1. Visibility of system status | Source inspection shows that ink stays visible and “Recognizing…” is announced as status while inference runs. After Clear, the status returns to the general drawing hint while the Undo control appears separately. A brief “Search cleared” message would make the result easier to notice. | 1 |
+| 2. Match between system and real world | Placement names the side and describes whether Auto uses drawing or calibrated tilt. The calibration dialog explains that similar angles may look alike to the phone. Whether first-time users understand those modes remains open. | 0 in this inspection |
+| 3. User control and freedom | The emulator restored a cleared query through Undo and deleted a letter using scrub. Direct Delete remains available. The Undo window is six seconds, and its timing has yet to be assessed with users. | 0 in this inspection |
+| 4. Consistency and standards | Settings opens configuration and help. More apps pages through results. The labels now point to distinct actions. | 0 in this inspection |
+| 5. Error prevention | A scrub starting on a populated wedge routed to drawing, and a separate tap opened the app. The project owner reported that an earlier scrub revision entered a letter. On the latest APK, a compact injected scrub passed on the OnePlus with more samples, while a faster injection along the same path missed. A missed scrub can still enter handwriting recognition. | 2 |
+| 6. Recognition rather than recall | The idle screen offers a name example and an intent example. The `food` task surfaced and opened the Meals fixture, whose name does not contain the query. The example improves visibility of the feature, and its discoverability with new users remains open. | 0 in this inspection |
+| 7. Flexibility and efficiency of use | Manual side selection is next to the result arc and mirrors the options. Scrub offers a shortcut and Delete provides a direct route. Reach and ease of switching while holding the phone need hands-on validation. | 0 in this inspection |
+| 8. Aesthetic and minimalist design | Correction buttons are visibly disabled when there is no query or pending ink. The idle hints leave the drawing surface open. | 0 in this inspection |
+| 9. Help users recognize, diagnose, and recover from errors | The implementation offers Change letter when alternative candidates exist and preserves the query after a rejected stroke. If scrub is accepted as handwriting, the status reports the resulting letter without a specific recovery hint. A scrub on an empty query also reports “Last character removed” even though the query was already empty. Prefer contextual feedback and keep Delete available as a clear fallback. | 2 (same scrub issue as row 5, plus a minor feedback defect) |
+| 10. Help and documentation | The evaluator could open, replay, and dismiss Gesture help. Its animation shows a continuous scrub, but the text omits that cue. Add “Keep your thumb down” and show how a short back-and-forth motion should look. | 1 |
+
+A rating of 0 means the original issue was not found in the inspected flow. It does not measure user performance or establish that the heuristic has been met in every context. Count the scrub failure under rows 5 and 9 once when aggregating findings. The next evaluation priority is to observe the owner's normal scrub, capture whether it is continuous, and see if it deletes without adding a character. The separate two-hand reach and Auto calibration tasks still require a person holding the phone.

@@ -19,12 +19,15 @@ class EmulatorControlsTest {
         val device = UiDevice.getInstance(instrumentation)
         val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)!!
         context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
-        val more = device.wait(Until.findObject(By.text("More")), 10_000)
+        val more = device.wait(Until.findObject(By.text("Settings")), 10_000)
         assertNotNull(more)
         more.click()
         assertTrue(device.wait(Until.hasObject(By.text("Usage access")), 5000))
         assertTrue(device.hasObject(By.text("Export log")))
         assertTrue(device.hasObject(By.text("Logging off")) || device.hasObject(By.text("Logging on")))
-        device.pressBack()
+        device.findObject(By.text("Gesture help")).click()
+        assertTrue(device.wait(Until.hasObject(By.text("Replay")), 5000))
+        device.findObject(By.text("Replay")).click()
+        device.findObject(By.text("Done")).click()
     }
 }

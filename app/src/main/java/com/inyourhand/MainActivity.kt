@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
@@ -41,6 +42,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.google.mlkit.common.model.DownloadConditions
@@ -109,7 +112,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalComposeUiApi::class)
 @Composable
 private fun LauncherScreen(apps: List<LaunchableApp>, launchMessage: String, onLaunch: (LaunchableApp) -> Boolean) {
     val context = LocalContext.current
@@ -159,11 +162,23 @@ private fun LauncherScreen(apps: List<LaunchableApp>, launchMessage: String, onL
         }
     }
     var query by rememberSaveable { mutableStateOf("") }
+    var clearedQuery by rememberSaveable { mutableStateOf("") }
+    var alternatives by remember { mutableStateOf<List<String>>(emptyList()) }
+    var alternativesOpen by remember { mutableStateOf(false) }
+    var helpOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(clearedQuery) {
+        if (clearedQuery.isNotEmpty()) {
+            delay(6000)
+            clearedQuery = ""
+        }
+    }
     var ready by remember { mutableStateOf(false) }
     var modelDownloadFailed by remember { mutableStateOf(false) }
     var retry by remember { mutableIntStateOf(0) }
     var strokes by remember { mutableStateOf<List<List<InkPoint>>>(emptyList()) }
     var revision by remember { mutableIntStateOf(0) }
+    val liveInk = remember { mutableStateListOf<InkPoint>() }
+    var recognizingInk by remember { mutableStateOf<List<List<InkPoint>>>(emptyList()) }
     var busy by remember { mutableStateOf(false) }
     var drawing by remember { mutableStateOf(false) }
     var generation by remember { mutableIntStateOf(0) }
@@ -188,11 +203,12 @@ private fun LauncherScreen(apps: List<LaunchableApp>, launchMessage: String, onL
         status = if (downloaded) "Draw a letter. Scribble to delete."
         else "Model download failed. Check your connection and retry."
     }
-    LaunchedEffect(revision, ready, busy, drawing) {
-        if (strokes.isEmpty() || !ready || busy || drawing) return@LaunchedEffect
+    LaunchedEffect(revision, ready, busy, drawing, touchingArc) {
+        if (strokes.isEmpty() || !ready || busy || drawing || touchingArc) return@LaunchedEffect
         delay(700)
         val captured = strokes
         strokes = emptyList()
+        recognizingInk = captured
         run {
             val builder = Ink.builder()
             captured.forEach { stroke ->
@@ -205,27 +221,34 @@ private fun LauncherScreen(apps: List<LaunchableApp>, launchMessage: String, onL
             recognizer.recognize(builder.build())
                 .addOnSuccessListener { result ->
                     if (generation == requestGeneration) {
-                        val character = firstLetter(result.candidates.map { it.text })
+                        val letters = letterCandidates(result.candidates.map { it.text })
+                        val character = letters.firstOrNull()
                         if (character != null) {
                             diagnostics.log("recognized", character)
                             if (diagnosticsEnabled) {
                                 lastRecognizedCharacter = character
                                 lastRecognizedSessionId = diagnostics.activeSessionId()
                             }
+                            alternatives = letters.drop(1).take(3)
                             query += character
                             status = "Added $character."
                         } else { diagnostics.log("rejected"); status = "Character not recognized. Try again." }
                     }
+                    recognizingInk = emptyList()
                     busy = false
                 }
-                .addOnFailureListener { if (generation == requestGeneration) status = "Recognition failed. Try again."; busy = false }
+                .addOnFailureListener {
+                    if (generation == requestGeneration) status = "Recognition failed. Try again."
+                    recognizingInk = emptyList()
+                    busy = false
+                }
         }
     }
     val lifecycleOwner = LocalLifecycleOwner.current
     val onGravity by rememberUpdatedState<(GravityVector, Long) -> Unit> { reading, timestamp ->
         calibrationSamples?.add(reading)
         val detector = handDetector
-        if (hand == "auto" && detector != null && !drawing && !touchingArc && !calibrationOpen && !menuExpanded && !handMenuExpanded) {
+        if (hand == "auto" && detector != null && !drawing && !touchingArc && !calibrationOpen && !menuExpanded && !handMenuExpanded && !helpOpen && !alternativesOpen) {
             val nextRight = detector.update(reading, timestamp, inferredRight)
             if (nextRight != inferredRight) {
                 inferredRight = nextRight
@@ -360,13 +383,15 @@ private fun LauncherScreen(apps: List<LaunchableApp>, launchMessage: String, onL
             }
             diagnostics.log("session_end", "launched")
             firstStrokeAt = 0L
+            clearedQuery = ""
             autoSideLocked = false
             preferences.edit().putInt("count:${app.packageName}", preferences.getInt("count:${app.packageName}", 0) + 1)
                 .putLong("last:${app.packageName}", System.currentTimeMillis()).apply()
             launchRevision++
         } else diagnostics.log("launch_failed", app.packageName)
     }
-    val scrubDistance = with(LocalDensity.current) { 24.dp.toPx() }
+    val scrubDistance = with(LocalDensity.current) { 12.dp.toPx() }
+    val placementStrokeDistance = with(LocalDensity.current) { 24.dp.toPx() }
     Box(Modifier.fillMaxSize().pointerInput(diagnosticsEnabled) {
         if (diagnosticsEnabled) {
             awaitEachGesture {
@@ -389,47 +414,72 @@ private fun LauncherScreen(apps: List<LaunchableApp>, launchMessage: String, onL
             }
         }
     }) {
-        Canvas(Modifier.fillMaxSize().background(Color.White).pointerInput(ready, visibleSuggestions, rightSide, arcActive) {
+        val latestSuggestions by rememberUpdatedState(visibleSuggestions)
+        val latestRightSide by rememberUpdatedState(rightSide)
+        val latestSelect by rememberUpdatedState(selectSuggestion)
+        Canvas(Modifier.fillMaxSize().background(Color.White).pointerInput(ready) {
             awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false)
-                val segment = if (arcActive) suggestionBounds?.let { arcSegmentAt(it, rightSide, down.position.x, down.position.y) } else null
-                if (segment != null && segment < visibleSuggestions.size) {
-                    down.consume()
-                    touchingArc = true
-                    try {
-                        var end = down.position
-                        var pressed: Boolean
-                        do {
-                            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
-                            end = change.position
-                            pressed = change.pressed
-                            change.consume()
-                        } while (pressed)
-                        if ((end - down.position).getDistance() <= viewConfiguration.touchSlop &&
-                            suggestionBounds?.let { arcSegmentAt(it, rightSide, end.x, end.y) } == segment) {
-                            selectSuggestion(visibleSuggestions[segment])
-                        }
-                    } finally {
-                        touchingArc = false
-                    }
-                    return@awaitEachGesture
-                }
-                if (!ready) return@awaitEachGesture
-                drawing = true
-                if (firstStrokeAt == 0L) { firstStrokeAt = System.currentTimeMillis(); diagnostics.log("session_start"); diagnostics.log("first_stroke") }
+                val down = awaitFirstDown()
+                val startBounds = suggestionBounds
+                val startRight = latestRightSide
+                val segment = if (arcActive) startBounds?.let {
+                    arcSegmentAt(it, startRight, down.position.x, down.position.y)
+                } else null
+                val app = segment?.let { latestSuggestions.getOrNull(it) }
+                if (!ready && app == null) return@awaitEachGesture
+
+                val downAt = System.currentTimeMillis()
                 val points = mutableListOf(InkPoint(down.position.x, down.position.y, down.uptimeMillis))
+                var moved = false
+                var completed = false
+                touchingArc = app != null
+                drawing = ready && app == null
                 down.consume()
                 try {
                     do {
                         val event = awaitPointerEvent()
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (change.isConsumed) break
+                        val firstNewPoint = points.size
+                        for (sample in change.historical) {
+                            points.add(InkPoint(sample.position.x, sample.position.y, sample.uptimeMillis))
+                        }
                         points.add(InkPoint(change.position.x, change.position.y, change.uptimeMillis))
+                        val newPoints = points.subList(firstNewPoint, points.size)
+                        if (!moved && newPoints.any {
+                            (Offset(it.x, it.y) - down.position).getDistance() > viewConfiguration.touchSlop
+                        }) moved = true
+                        if (ready && (app == null || moved)) {
+                            drawing = true
+                            liveInk.addAll(if (liveInk.isEmpty()) points else newPoints)
+                        }
                         change.consume()
-                    } while (change.pressed)
+                        completed = !change.pressed
+                    } while (!completed)
                 } finally {
+                    liveInk.clear()
                     drawing = false
+                    touchingArc = false
+                }
+                if (!completed) return@awaitEachGesture
+                if (app != null && segment != null && startBounds != null && !moved) {
+                    val end = points.last()
+                    if (arcActive && startBounds == suggestionBounds && startRight == latestRightSide &&
+                        latestSuggestions.getOrNull(segment) == app &&
+                        arcSegmentAt(startBounds, startRight, end.x, end.y) == segment
+                    ) latestSelect(app)
+                    return@awaitEachGesture
+                }
+                if (!ready) return@awaitEachGesture
+                clearedQuery = ""
+                if (firstStrokeAt == 0L) {
+                    firstStrokeAt = downAt
+                    diagnostics.log("session_start")
+                    diagnostics.log("first_stroke")
                 }
                 if (isScrub(points, scrubDistance)) {
+                    alternatives = emptyList()
+                    recognizingInk = emptyList()
                     diagnostics.log("scrub")
                     generation++
                     strokes = emptyList()
@@ -441,7 +491,7 @@ private fun LauncherScreen(apps: List<LaunchableApp>, launchMessage: String, onL
                     val strokeLength = points.zipWithNext().sumOf { (a, b) ->
                         kotlin.math.hypot((b.x - a.x).toDouble(), (b.y - a.y).toDouble())
                     }
-                    if (hand == "auto" && (calibration == null || !sensorRunning) && !autoSideLocked && strokeLength >= scrubDistance) {
+                    if (hand == "auto" && (calibration == null || !sensorRunning) && !autoSideLocked && strokeLength >= placementStrokeDistance) {
                         val centroid = points.map { it.x }.average().toFloat() / size.width
                         inferredRight = initialAutoSide(centroid, inferredRight)
                         preferences.edit().putBoolean("auto_right", inferredRight).apply()
@@ -451,40 +501,33 @@ private fun LauncherScreen(apps: List<LaunchableApp>, launchMessage: String, onL
                     revision++
                 }
             }
-        }) {
-            strokes.forEach { stroke ->
-                stroke.zipWithNext().forEach { (a, b) ->
-                    drawLine(Color(0xFF405E59), Offset(a.x, a.y), Offset(b.x, b.y), strokeWidth = 5.dp.toPx())
-                }
-            }
-        }
+        }) {}
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(16.dp)) {
             Text("In Your Hand", style = MaterialTheme.typography.headlineSmall)
             Text(if (query.isEmpty()) "Draw to search" else query, style = MaterialTheme.typography.headlineMedium)
-            Text(if (launchMessage.isNotEmpty()) launchMessage else status, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                when {
+                    recognizingInk.isNotEmpty() -> "Recognizing…"
+                    launchMessage.isNotEmpty() -> launchMessage
+                    else -> status
+                },
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                style = MaterialTheme.typography.bodyMedium
+            )
+            if (ready && query.isEmpty()) {
+                Text("Try cal for Calendar or food for delivery.", style = MaterialTheme.typography.bodySmall)
+            }
             FlowRow {
-                Box {
-                    TextButton(onClick = { handMenuExpanded = true }) {
-                        Text(when (hand) { "left" -> "Hand: Left"; "right" -> "Hand: Right"; else -> if (inferredRight) "Hand: Auto (Right)" else "Hand: Auto (Left)" })
-                    }
-                    DropdownMenu(expanded = handMenuExpanded, onDismissRequest = { handMenuExpanded = false }) {
-                        listOf("auto", "left", "right").forEach { choice ->
-                            DropdownMenuItem(text = { Text(choice.replaceFirstChar { it.uppercase() }) },
-                                leadingIcon = { if (choice == hand) Text("✓") else Spacer(Modifier.width(24.dp)) }, onClick = {
-                                val previousHand = hand
-                                hand = choice
-                                if (hand != "auto") inferredRight = hand == "right"
-                                else if (previousHand != "auto") inferredRight = previousHand == "right"
-                                autoSideLocked = query.isNotEmpty() || strokes.isNotEmpty() || busy || drawing
-                                preferences.edit().putString("hand", hand).putBoolean("auto_right", inferredRight).apply()
-                                handMenuExpanded = false
-                            })
-                        }
-                    }
+                if (alternatives.isNotEmpty() && !busy && strokes.isEmpty()) {
+                    TextButton(onClick = { alternativesOpen = true }) { Text("Change letter") }
                 }
                 Box {
-                    TextButton(onClick = { menuExpanded = true }) { Text("More") }
+                    TextButton(onClick = { menuExpanded = true }) { Text("Settings") }
                     DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                        DropdownMenuItem(text = { Text("Gesture help") }, onClick = {
+                            menuExpanded = false
+                            helpOpen = true
+                        })
                         DropdownMenuItem(text = { Text("Calibrate automatic switching") }, onClick = {
                             menuExpanded = false
                             calibrationStep = 0
@@ -544,9 +587,11 @@ private fun LauncherScreen(apps: List<LaunchableApp>, launchMessage: String, onL
                 }
             }
             if (hand == "auto" && calibration == null) {
-                Text("To switch hands automatically, calibrate in More.", style = MaterialTheme.typography.bodySmall)
+                Text("Auto follows your first stroke. Calibrate in Settings to use tilt.", style = MaterialTheme.typography.bodySmall)
             } else if (hand == "auto" && !sensorRunning) {
-                Text("Motion sensor unavailable; using stroke placement.", style = MaterialTheme.typography.bodySmall)
+                Text("Motion sensor unavailable. Auto follows your first stroke.", style = MaterialTheme.typography.bodySmall)
+            } else if (hand == "auto") {
+                Text("Auto follows calibrated tilt.", style = MaterialTheme.typography.bodySmall)
             }
             if (modelDownloadFailed) {
                 TextButton(onClick = { retry++ }) { Text("Retry download") }
@@ -555,7 +600,7 @@ private fun LauncherScreen(apps: List<LaunchableApp>, launchMessage: String, onL
                 val sideAlignment = if (rightSide) Alignment.End else Alignment.Start
                 val boxAlignment = if (rightSide) Alignment.BottomEnd else Alignment.BottomStart
                 val pageControlHeight = if (pageCount > 1 && suggestions.isNotEmpty()) 48.dp else 0.dp
-                val radius = minOf(170.dp, maxWidth, ((maxHeight - pageControlHeight - 48.dp) / 2).coerceAtLeast(0.dp))
+                val radius = minOf(170.dp, maxWidth, ((maxHeight - pageControlHeight - 96.dp) / 2).coerceAtLeast(0.dp))
                 val listWidth = minOf(220.dp, maxWidth)
                 val largeText = LocalDensity.current.fontScale >= 1.25f
                 Column(Modifier.align(boxAlignment), horizontalAlignment = sideAlignment) {
@@ -592,20 +637,91 @@ private fun LauncherScreen(apps: List<LaunchableApp>, launchMessage: String, onL
                         }
                     }
                     Row {
-                        TextButton(onClick = {
-                            diagnostics.log("delete"); generation++; query = query.dropLast(1)
+                        val canCorrect = query.isNotEmpty() || strokes.isNotEmpty() || recognizingInk.isNotEmpty()
+                        TextButton(enabled = canCorrect, onClick = {
+                            diagnostics.log("delete")
+                            generation++
+                            query = query.dropLast(1)
+                            alternatives = emptyList()
                             if (query.isEmpty()) autoSideLocked = false
-                            strokes = emptyList(); revision++
+                            strokes = emptyList()
+                            recognizingInk = emptyList()
+                            status = if (query.isEmpty()) "Draw a letter. Scribble to delete." else "Last letter deleted."
+                            revision++
                         }) { Text("Delete") }
-                        TextButton(onClick = {
-                            diagnostics.log("clear")
-                            if (firstStrokeAt != 0L) diagnostics.log("session_end", "cleared")
-                            firstStrokeAt = 0L; generation++; query = ""; strokes = emptyList()
-                            autoSideLocked = false; revision++
-                        }) { Text("Clear") }
+                        if (clearedQuery.isNotEmpty()) {
+                            TextButton(onClick = {
+                                query = clearedQuery
+                                clearedQuery = ""
+                                status = "Search restored."
+                                diagnostics.log("undo_clear")
+                            }) { Text("Undo clear") }
+                        } else {
+                            TextButton(enabled = canCorrect, onClick = {
+                                diagnostics.log("clear")
+                                if (firstStrokeAt != 0L) diagnostics.log("session_end", "cleared")
+                                firstStrokeAt = 0L
+                                generation++
+                                clearedQuery = query
+                                query = ""
+                                alternatives = emptyList()
+                                strokes = emptyList()
+                                recognizingInk = emptyList()
+                                autoSideLocked = false
+                                status = "Draw a letter. Scribble to delete."
+                                revision++
+                            }) { Text("Clear") }
+                        }
+                    }
+                    Box {
+                        TextButton(onClick = { handMenuExpanded = true }) {
+                            Text(when (hand) { "left" -> "Placement: Left"; "right" -> "Placement: Right"; else -> if (inferredRight) "Placement: Auto (Right)" else "Placement: Auto (Left)" })
+                        }
+                        DropdownMenu(expanded = handMenuExpanded, onDismissRequest = { handMenuExpanded = false }) {
+                            listOf("auto", "left", "right").forEach { choice ->
+                                DropdownMenuItem(text = { Text(choice.replaceFirstChar { it.uppercase() }) },
+                                    leadingIcon = { if (choice == hand) Text("✓") else Spacer(Modifier.width(24.dp)) }, onClick = {
+                                    val previousHand = hand
+                                    hand = choice
+                                    if (hand != "auto") inferredRight = hand == "right"
+                                    else if (previousHand != "auto") inferredRight = previousHand == "right"
+                                    autoSideLocked = query.isNotEmpty() || strokes.isNotEmpty() || busy || drawing
+                                    preferences.edit().putString("hand", hand).putBoolean("auto_right", inferredRight).apply()
+                                    handMenuExpanded = false
+                                })
+                            }
+                        }
                     }
                 }
             }
+        }
+        Canvas(Modifier.fillMaxSize()) {
+            (recognizingInk + strokes + listOf(liveInk)).forEach { stroke ->
+                stroke.zipWithNext().forEach { (a, b) ->
+                    drawLine(Color(0xFF405E59), Offset(a.x, a.y), Offset(b.x, b.y), strokeWidth = 5.dp.toPx())
+                }
+            }
+        }
+        if (helpOpen) GestureHelp(onDismiss = { helpOpen = false })
+        if (alternativesOpen) {
+            AlertDialog(
+                onDismissRequest = { alternativesOpen = false },
+                title = { Text("Change last letter") },
+                text = {
+                    Row {
+                        alternatives.forEach { letter ->
+                            TextButton(onClick = {
+                                query = query.dropLast(1) + letter
+                                alternatives = emptyList()
+                                alternativesOpen = false
+                                status = "Changed last letter to $letter."
+                                diagnostics.log("replace_letter", letter)
+                            }) { Text(letter.uppercase(Locale.ROOT)) }
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { alternativesOpen = false }) { Text("Cancel") } }
+            )
         }
         if (calibrationOpen) {
             fun dismissCalibration() {

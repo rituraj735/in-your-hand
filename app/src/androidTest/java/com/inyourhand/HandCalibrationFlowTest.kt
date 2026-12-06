@@ -27,8 +27,8 @@ class HandCalibrationFlowTest {
             prefs.edit().putString("hand", "auto").putBoolean("auto_right", true).remove("hand_calibrated").commit()
             val device = UiDevice.getInstance(instrumentation)
             ActivityScenario.launch(MainActivity::class.java).use {
-                assertTrue(device.wait(Until.hasObject(By.text("More")), 15_000))
-                device.findObject(By.text("More")).click()
+                assertTrue(device.wait(Until.hasObject(By.text("Settings")), 15_000))
+                device.findObject(By.text("Settings")).click()
                 device.findObject(By.text("Calibrate automatic switching")).click()
                 assertTrue(device.wait(Until.hasObject(By.text("Capture left")), 5000))
                 phase("left_calibration")
@@ -40,11 +40,11 @@ class HandCalibrationFlowTest {
                 Thread.sleep(5000)
                 device.findObject(By.text("Capture right")).click()
                 assertTrue("Calibration failed", device.wait(Until.hasObject(By.text("Automatic switching calibrated. Test both hands.")), 12_000))
-                assertTrue(device.hasObject(By.text("Hand: Auto (Right)")))
+                assertTrue(device.hasObject(By.text("Placement: Auto (Right)")))
                 phase("left_switch")
-                assertTrue("Sensor should switch to left", device.wait(Until.hasObject(By.text("Hand: Auto (Left)")), 15_000))
+                assertTrue("Sensor should switch to left", device.wait(Until.hasObject(By.text("Placement: Auto (Left)")), 15_000))
                 phase("right_switch")
-                assertTrue("Sensor should switch to right", device.wait(Until.hasObject(By.text("Hand: Auto (Right)")), 15_000))
+                assertTrue("Sensor should switch to right", device.wait(Until.hasObject(By.text("Placement: Auto (Right)")), 15_000))
             }
         } finally {
             val editor = prefs.edit()

@@ -45,9 +45,15 @@ class EmulatorGestureTest {
             point(.37f, .46f), point(.46f, .49f), point(.56f, .47f))
         assertTrue(device.swipe(c, 5))
         assertTrue("The drawn character was not added", device.wait(Until.hasObject(By.text("Added c.")), 15_000))
-        val scrub = arrayOf(point(.32f, .38f), point(.65f, .38f), point(.32f, .38f),
-            point(.65f, .38f), point(.32f, .38f))
-        assertTrue(device.swipe(scrub, 3))
+        device.findObject(By.text("Clear")).click()
+        assertTrue(device.hasObject(By.text("Draw to search")))
+        device.findObject(By.text("Undo clear")).click()
+        assertTrue(device.wait(Until.hasObject(By.text("c")), 5000))
+        val start = point(.32f, .38f)
+        val density = context.resources.displayMetrics.density
+        val end = Point(start.x + (11 * density).toInt(), start.y + (10 * density).toInt())
+        val scrub = arrayOf(start, end, start, end)
+        assertTrue(device.swipe(scrub, 10))
         assertTrue("Scrub did not remove the character", device.wait(Until.hasObject(By.text("Last character removed.")), 5000))
         assertTrue(device.hasObject(By.text("Draw to search")))
         assertTrue(device.swipe(c, 5))
