@@ -1,15 +1,18 @@
 package com.inyourhand
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -18,7 +21,12 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
+import androidx.core.graphics.drawable.toBitmap
+import android.content.ComponentName
+import android.content.pm.PackageManager
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -26,6 +34,19 @@ import kotlin.math.sin
 
 private const val INNER_RADIUS = 0.46f
 private const val LABEL_RADIUS = 0.73f
+
+@Composable
+internal fun AppIcon(app: LaunchableApp, size: Dp) {
+    val context = LocalContext.current
+    val icon = remember(context, app.packageName, app.className) {
+        try {
+            context.packageManager.getActivityIcon(ComponentName(app.packageName, app.className))
+                .toBitmap(96, 96).asImageBitmap()
+        } catch (_: PackageManager.NameNotFoundException) { null }
+          catch (_: RuntimeException) { null }
+    }
+    if (icon != null) Image(icon, contentDescription = null, modifier = Modifier.size(size))
+}
 
 /** Returns the segment under a point in root coordinates, or null outside the ring. */
 internal fun arcSegmentAt(bounds: Rect, right: Boolean, x: Float, y: Float): Int? {
@@ -83,14 +104,15 @@ internal fun SuggestionArc(
             val x = centerX + radius * (LABEL_RADIUS * cos(angle).toFloat())
             val y = radius + radius * (LABEL_RADIUS * sin(angle).toFloat())
             val buttonWidth = minOf(104.dp, width)
-            val buttonHeight = 48.dp
+            val buttonHeight = 64.dp
             val left = (x - buttonWidth / 2).coerceIn(0.dp, width - buttonWidth)
             val top = (y - buttonHeight / 2).coerceIn(0.dp, height - buttonHeight)
-            Box(Modifier.absoluteOffset(left, top).size(buttonWidth, buttonHeight)
+            Column(Modifier.absoluteOffset(left, top).size(buttonWidth, buttonHeight)
                 .semantics(mergeDescendants = true) {
                     role = Role.Button
                     onClick { onSelect(app); true }
-                }, contentAlignment = Alignment.Center) {
+                }, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                AppIcon(app, 26.dp)
                 Text(app.label, modifier = Modifier.padding(horizontal = 4.dp),
                     style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)

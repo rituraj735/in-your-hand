@@ -37,6 +37,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.contentDescription
@@ -138,6 +139,7 @@ private fun LauncherScreen(apps: List<LaunchableApp>, launchMessage: String, onL
     var arcActive by remember { mutableStateOf(false) }
     var suggestionHitRevision by remember { mutableIntStateOf(0) }
     var menuExpanded by remember { mutableStateOf(false) }
+    var handMenuExpanded by remember { mutableStateOf(false) }
     var firstStrokeAt by remember { mutableLongStateOf(0L) }
     var status by remember { mutableStateOf("Preparing handwriting model…") }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
@@ -223,7 +225,7 @@ private fun LauncherScreen(apps: List<LaunchableApp>, launchMessage: String, onL
     val onGravity by rememberUpdatedState<(GravityVector, Long) -> Unit> { reading, timestamp ->
         calibrationSamples?.add(reading)
         val detector = handDetector
-        if (hand == "auto" && detector != null && !drawing && !touchingArc && !calibrationOpen && !menuExpanded) {
+        if (hand == "auto" && detector != null && !drawing && !touchingArc && !calibrationOpen && !menuExpanded && !handMenuExpanded) {
             val nextRight = detector.update(reading, timestamp, inferredRight)
             if (nextRight != inferredRight) {
                 inferredRight = nextRight
@@ -461,16 +463,25 @@ private fun LauncherScreen(apps: List<LaunchableApp>, launchMessage: String, onL
             Text(if (query.isEmpty()) "Draw to search" else query, style = MaterialTheme.typography.headlineMedium)
             Text(if (launchMessage.isNotEmpty()) launchMessage else status, style = MaterialTheme.typography.bodyMedium)
             FlowRow {
-                TextButton(onClick = { diagnostics.log("delete"); generation++; query = query.dropLast(1); if (query.isEmpty()) autoSideLocked = false; strokes = emptyList(); revision++ }) { Text("Delete") }
-                TextButton(onClick = { diagnostics.log("clear"); if (firstStrokeAt != 0L) diagnostics.log("session_end", "cleared"); firstStrokeAt = 0L; generation++; query = ""; strokes = emptyList(); autoSideLocked = false; revision++ }) { Text("Clear") }
-                TextButton(onClick = {
-                    val previousHand = hand
-                    hand = when (hand) { "auto" -> "left"; "left" -> "right"; else -> "auto" }
-                    if (hand != "auto") inferredRight = hand == "right"
-                    else if (previousHand != "auto") inferredRight = previousHand == "right"
-                    autoSideLocked = query.isNotEmpty() || strokes.isNotEmpty() || busy || drawing
-                    preferences.edit().putString("hand", hand).putBoolean("auto_right", inferredRight).apply()
-                }) { Text(when (hand) { "left" -> "Left"; "right" -> "Right"; else -> if (inferredRight) "Auto: Right" else "Auto: Left" }) }
+                Box {
+                    TextButton(onClick = { handMenuExpanded = true }) {
+                        Text(when (hand) { "left" -> "Hand: Left"; "right" -> "Hand: Right"; else -> if (inferredRight) "Hand: Auto (Right)" else "Hand: Auto (Left)" })
+                    }
+                    DropdownMenu(expanded = handMenuExpanded, onDismissRequest = { handMenuExpanded = false }) {
+                        listOf("auto", "left", "right").forEach { choice ->
+                            DropdownMenuItem(text = { Text(choice.replaceFirstChar { it.uppercase() }) },
+                                leadingIcon = { if (choice == hand) Text("✓") else Spacer(Modifier.width(24.dp)) }, onClick = {
+                                val previousHand = hand
+                                hand = choice
+                                if (hand != "auto") inferredRight = hand == "right"
+                                else if (previousHand != "auto") inferredRight = previousHand == "right"
+                                autoSideLocked = query.isNotEmpty() || strokes.isNotEmpty() || busy || drawing
+                                preferences.edit().putString("hand", hand).putBoolean("auto_right", inferredRight).apply()
+                                handMenuExpanded = false
+                            })
+                        }
+                    }
+                }
                 Box {
                     TextButton(onClick = { menuExpanded = true }) { Text("More") }
                     DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
@@ -541,28 +552,33 @@ private fun LauncherScreen(apps: List<LaunchableApp>, launchMessage: String, onL
                 TextButton(onClick = { retry++ }) { Text("Retry download") }
             }
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-                if (suggestions.isEmpty()) {
-                    Text(if (apps.isEmpty()) "No launchable apps found." else "No matching apps.",
-                        modifier = Modifier.align(Alignment.BottomCenter))
-                } else {
-                    val pageControlHeight = if (pageCount > 1) 48.dp else 0.dp
-                    val radius = minOf(170.dp, maxWidth, ((maxHeight - pageControlHeight) / 2).coerceAtLeast(0.dp))
-                    if (radius < 120.dp) {
-                        SideEffect { arcActive = false }
-                        LazyColumn(Modifier.width(minOf(220.dp, maxWidth)).fillMaxHeight()
-                            .align(if (rightSide) Alignment.BottomEnd else Alignment.BottomStart)
-                            .semantics { contentDescription = "App suggestions" }
-                            .onGloballyPositioned { suggestionBounds = it.boundsInRoot() }) {
-                            items(suggestions, key = { "${it.packageName}/${it.className}" }) { app ->
-                                TextButton(onClick = { selectSuggestion(app) }, modifier = Modifier.fillMaxWidth()) {
-                                    Text(app.label, maxLines = 1)
+                val sideAlignment = if (rightSide) Alignment.End else Alignment.Start
+                val boxAlignment = if (rightSide) Alignment.BottomEnd else Alignment.BottomStart
+                val pageControlHeight = if (pageCount > 1 && suggestions.isNotEmpty()) 48.dp else 0.dp
+                val radius = minOf(170.dp, maxWidth, ((maxHeight - pageControlHeight - 48.dp) / 2).coerceAtLeast(0.dp))
+                val listWidth = minOf(220.dp, maxWidth)
+                val largeText = LocalDensity.current.fontScale >= 1.25f
+                Column(Modifier.align(boxAlignment), horizontalAlignment = sideAlignment) {
+                    when {
+                        suggestions.isEmpty() -> {
+                            Text(if (apps.isEmpty()) "No launchable apps found." else "No matching apps.")
+                        }
+                        radius < 120.dp || largeText -> {
+                            SideEffect { arcActive = false }
+                            LazyColumn(Modifier.width(listWidth).weight(1f, fill = false)
+                                .semantics { contentDescription = "App suggestions" }
+                                .onGloballyPositioned { suggestionBounds = it.boundsInRoot() }) {
+                                items(suggestions, key = { "${it.packageName}/${it.className}" }) { app ->
+                                    TextButton(onClick = { selectSuggestion(app) }, modifier = Modifier.fillMaxWidth()) {
+                                        AppIcon(app, 24.dp)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(app.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
                                 }
                             }
                         }
-                    } else {
-                        SideEffect { arcActive = true }
-                        Column(Modifier.align(if (rightSide) Alignment.BottomEnd else Alignment.BottomStart),
-                            horizontalAlignment = if (rightSide) Alignment.End else Alignment.Start) {
+                        else -> {
+                            SideEffect { arcActive = true }
                             SuggestionArc(visibleSuggestions, rightSide,
                                 modifier = Modifier.size(radius, radius * 2)
                                     .semantics { contentDescription = "App suggestions" }
@@ -574,6 +590,19 @@ private fun LauncherScreen(apps: List<LaunchableApp>, launchMessage: String, onL
                                 }
                             }
                         }
+                    }
+                    Row {
+                        TextButton(onClick = {
+                            diagnostics.log("delete"); generation++; query = query.dropLast(1)
+                            if (query.isEmpty()) autoSideLocked = false
+                            strokes = emptyList(); revision++
+                        }) { Text("Delete") }
+                        TextButton(onClick = {
+                            diagnostics.log("clear")
+                            if (firstStrokeAt != 0L) diagnostics.log("session_end", "cleared")
+                            firstStrokeAt = 0L; generation++; query = ""; strokes = emptyList()
+                            autoSideLocked = false; revision++
+                        }) { Text("Clear") }
                     }
                 }
             }

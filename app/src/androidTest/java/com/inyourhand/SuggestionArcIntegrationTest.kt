@@ -29,6 +29,8 @@ class SuggestionArcIntegrationTest {
                 assertTrue("Sample should be present", first != null)
                 val rightX = first.visibleBounds.centerX()
                 assertTrue("Right placement should put the top option on the right", rightX > device.displayWidth / 2)
+                val delete = device.findObject(By.text("Delete"))
+                assertTrue("Correction controls should sit below the arc", delete != null && delete.visibleBounds.centerY() > first.visibleBounds.centerY())
                 val arc = device.wait(Until.findObject(By.desc("App suggestions")), 5000)
                 assertTrue("Arc bounds must be discoverable", arc != null)
                 val bounds = arc.visibleBounds
@@ -41,10 +43,11 @@ class SuggestionArcIntegrationTest {
                 page.click()
                 assertTrue(device.wait(Until.hasObject(By.text("More apps (2/2)")), 5000))
                 device.findObject(By.text("More apps (2/2)")).click()
-                device.findObject(By.text("Right")).click() // right -> auto
-                device.findObject(By.text("Auto: Right")).click() // auto -> left
+                device.findObject(By.text("Hand: Right")).click()
+                device.findObject(By.text("Left")).click()
                 val left = device.wait(Until.findObject(By.text("A Sample Launch")), 5000)
                 assertTrue("Left placement should mirror the top option", left != null && left.visibleBounds.centerX() < device.displayWidth / 2)
+                assertTrue("Correction controls should follow the chosen side", device.findObject(By.text("Clear")).visibleBounds.centerX() < device.displayWidth / 2)
                 left.click()
                 assertTrue("Option must remain launchable after mirroring", device.wait(Until.hasObject(By.text("Sample app opened")), 5000))
                 device.pressBack()

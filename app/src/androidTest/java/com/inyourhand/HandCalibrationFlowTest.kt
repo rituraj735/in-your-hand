@@ -40,11 +40,11 @@ class HandCalibrationFlowTest {
                 Thread.sleep(5000)
                 device.findObject(By.text("Capture right")).click()
                 assertTrue("Calibration failed", device.wait(Until.hasObject(By.text("Automatic switching calibrated. Test both hands.")), 12_000))
-                assertTrue(device.hasObject(By.text("Auto: Right")))
+                assertTrue(device.hasObject(By.text("Hand: Auto (Right)")))
                 phase("left_switch")
-                assertTrue("Sensor should switch to left", device.wait(Until.hasObject(By.text("Auto: Left")), 15_000))
+                assertTrue("Sensor should switch to left", device.wait(Until.hasObject(By.text("Hand: Auto (Left)")), 15_000))
                 phase("right_switch")
-                assertTrue("Sensor should switch to right", device.wait(Until.hasObject(By.text("Auto: Right")), 15_000))
+                assertTrue("Sensor should switch to right", device.wait(Until.hasObject(By.text("Hand: Auto (Right)")), 15_000))
             }
         } finally {
             val editor = prefs.edit()

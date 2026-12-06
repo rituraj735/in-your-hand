@@ -30,17 +30,17 @@ class PlacementIntegrationTest {
                     assertTrue(device.swipe(stroke, 5))
                 }
                 drawC(.20f)
-                assertTrue("The first left stroke should choose the left arc", device.wait(Until.hasObject(By.text("Auto: Left")), 10_000))
+                assertTrue("The first left stroke should choose the left arc", device.wait(Until.hasObject(By.text("Hand: Auto (Left)")), 10_000))
                 assertTrue(device.wait(Until.hasObject(By.text("Added c.")), 15_000))
                 val leftArc = device.wait(Until.findObject(By.desc("App suggestions")), 5000)
                 assertTrue(leftArc != null && leftArc.visibleBounds.centerX() < device.displayWidth / 2)
                 drawC(.80f)
-                assertTrue("Writing on the other side should not move the arc during the search", device.hasObject(By.text("Auto: Left")))
+                assertTrue("Writing on the other side should not move the arc during the search", device.hasObject(By.text("Hand: Auto (Left)")))
                 scenario.recreate()
-                assertTrue("Placement should survive activity recreation", device.wait(Until.hasObject(By.text("Auto: Left")), 10_000))
+                assertTrue("Placement should survive activity recreation", device.wait(Until.hasObject(By.text("Hand: Auto (Left)")), 10_000))
                 device.findObject(By.text("Clear")).click()
                 drawC(.80f)
-                assertTrue("A new search should be able to choose the right arc", device.wait(Until.hasObject(By.text("Auto: Right")), 10_000))
+                assertTrue("A new search should be able to choose the right arc", device.wait(Until.hasObject(By.text("Hand: Auto (Right)")), 10_000))
             }
         } finally {
             val editor = prefs.edit()
